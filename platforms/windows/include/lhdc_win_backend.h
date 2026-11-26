@@ -26,6 +26,10 @@ typedef struct lhdc_win_config {
 /**
  * Returns the Windows encoder backend operations table implementing
  * core/include/lhdc_codec_api.h.
+ *
+ * When compiled with -DLHDC_WIN_HAS_NATIVE_AOT (on Windows x64 or ARM64),
+ * returns the in-process Native AOT encoder (no WSL2/QEMU/IPC required).
+ * Otherwise returns the IPC transport stub.
  */
 const lhdc_encoder_ops_t *lhdc_win_get_encoder_ops(void);
 

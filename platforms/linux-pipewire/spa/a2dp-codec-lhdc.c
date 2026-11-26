@@ -17,7 +17,19 @@
 #include "rtp.h"
 #include "media-codecs.h"
 #include "lhdc_a2dp_defs.h"
+#include "lhdc_codec_api.h"
+
+#ifdef LHDC_BACKEND_BIONIC_IPC
 #include "lhdc_bridge.h"
+static inline const lhdc_encoder_ops_t *lhdc_get_ops(void) {
+	return lhdc_bionic_qemu_get_encoder_ops();
+}
+#else
+#include "lhdc_native_backend.h"
+static inline const lhdc_encoder_ops_t *lhdc_get_ops(void) {
+	return lhdc_native_aot_get_encoder_ops();
+}
+#endif
 
 #define LHDC_ABR_SOCK_BUFFER_SIZE	(6 * 1024)
 
@@ -38,7 +50,8 @@ struct props {
 };
 
 struct impl {
-	lhdc_bridge_ctx_t *bridge;
+	const lhdc_encoder_ops_t *ops;
+	void *enc_ctx;
 	bool is_v5;
 
 	struct rtp_header *header;
@@ -531,28 +544,30 @@ static void *codec_init(const struct media_codec *codec, uint32_t flags,
 	if (this->bitrate_inx != 9 && this->bitrate_inx > this->max_bitrate_inx)
 		this->bitrate_inx = this->max_bitrate_inx;
 
-	this->bridge = lhdc_bridge_connect(NULL);
-	if (!this->bridge) {
-		spa_log_error(log_, "failed to connect to lhdc-codec-daemon socket");
+	this->ops = lhdc_get_ops();
+	this->enc_ctx = this->ops->create(NULL);
+	if (!this->enc_ctx) {
+		spa_log_error(log_, "failed to initialize LHDC encoder backend (%s)", this->ops->name);
 		res = -ECONNREFUSED;
 		goto error;
 	}
 
-	lhdc_open_req_t req = {
+	lhdc_encoder_config_t req = {
 		.codec_version = this->is_v5 ? LHDC_CODEC_V5 : LHDC_CODEC_V3,
 		.sample_rate = this->rate,
-		.bits_per_sample = this->bits_per_sample,
+		.pcm_format = (enum lhdc_pcm_format)this->bits_per_sample,
 		.bitrate_inx = this->bitrate_inx,
 		.max_bitrate_inx = this->max_bitrate_inx,
 		.min_bitrate_inx = this->min_bitrate_inx,
 		.mtu = (this->mtu > 32) ? (this->mtu - 16) : 656,
-		.interval = 20,
+		.interval_ms = 20,
 		.feature_flags = 0,
 	};
-	lhdc_open_resp_t resp;
-	if (lhdc_bridge_open(this->bridge, &req, &resp) != 0) {
-		spa_log_error(log_, "lhdc_bridge_open failed (ver=%u sr=%u bps=%u)",
-				req.codec_version, req.sample_rate, req.bits_per_sample);
+	lhdc_encoder_info_t resp;
+	if (this->ops->open(this->enc_ctx, &req, &resp) != 0) {
+		spa_log_error(log_, "LHDC %s open failed (ver=%u sr=%u bps=%u)",
+				this->ops->name, req.codec_version, req.sample_rate,
+				(uint32_t)req.pcm_format);
 		res = -EIO;
 		goto error;
 	}
@@ -567,17 +582,17 @@ static void *codec_init(const struct media_codec *codec, uint32_t flags,
 
 	this->samples_per_frame = resp.samples_per_frame;
 	this->bytes_per_frame = resp.bytes_per_frame;
-	spa_log_info(log_, "LHDC %s initialized: %u Hz, %u-bit, %u samples/frame (%u bytes), bitrate=%u bps, mtu=%u",
-			this->is_v5 ? "V5" : "V3",
+	spa_log_info(log_, "LHDC %s (%s) initialized: %u Hz, %u-bit, %u samples/frame (%u bytes), bitrate=%u bps, mtu=%u",
+			this->is_v5 ? "V5" : "V3", this->ops->name,
 			this->rate, this->bits_per_sample,
 			this->samples_per_frame, this->bytes_per_frame,
-			resp.bitrate_kbps, req.mtu);
+			resp.bitrate_bps, req.mtu);
 
 	return this;
 
 error:
-	if (this->bridge)
-		lhdc_bridge_disconnect(this->bridge);
+	if (this->enc_ctx)
+		this->ops->destroy(this->enc_ctx);
 	free(this);
 	errno = -res;
 	return NULL;
@@ -586,9 +601,9 @@ error:
 static void codec_deinit(void *data)
 {
 	struct impl *this = data;
-	if (this->bridge) {
-		lhdc_bridge_close(this->bridge);
-		lhdc_bridge_disconnect(this->bridge);
+	if (this->enc_ctx) {
+		this->ops->close(this->enc_ctx);
+		this->ops->destroy(this->enc_ctx);
 	}
 	free(this);
 }
@@ -601,7 +616,7 @@ static int codec_update_props(void *data, void *props)
 		return 0;
 	this->bitrate_inx = (uint32_t)p->bitrate_inx;
 	this->enable_abr = (this->bitrate_inx == 9);
-	return lhdc_bridge_set_bitrate(this->bridge, this->bitrate_inx, NULL) == 0 ? 0 : -EIO;
+	return this->ops->set_bitrate(this->enc_ctx, this->bitrate_inx, NULL) == 0 ? 0 : -EIO;
 }
 
 static int codec_get_block_size(void *data)
@@ -616,7 +631,7 @@ static int codec_abr_process(void *data, size_t unsent)
 	if (!this->enable_abr)
 		return 0;
 	int qlen = (int)(unsent / 1024);
-	return lhdc_bridge_adjust_bitrate(this->bridge, qlen, NULL) == 0 ? 0 : -EIO;
+	return this->ops->adjust_bitrate(this->enc_ctx, qlen, NULL) == 0 ? 0 : -EIO;
 }
 
 static int codec_start_encode(void *data,
@@ -659,7 +674,7 @@ static int codec_encode(void *data,
 	if (src_size < this->bytes_per_frame)
 		return 0;
 
-	if (lhdc_bridge_encode(this->bridge, src, this->bytes_per_frame,
+	if (this->ops->encode(this->enc_ctx, src, this->bytes_per_frame,
 			dst, (uint32_t)dst_cap, &written, &frames, NULL) != 0)
 		return -EIO;
 

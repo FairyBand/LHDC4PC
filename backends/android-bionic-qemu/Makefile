@@ -1,3 +1,4 @@
+HOST_ARCH    := $(shell uname -m)
 QEMU_AARCH64 ?= /usr/bin/qemu-aarch64-static
 AARCH64_CC   ?= aarch64-linux-gnu-gcc
 HOST_CC      ?= gcc
@@ -5,6 +6,12 @@ AR           ?= ar
 SYSROOT      ?= ../../extracted/sysroot
 CORE_INC     := ../../core/include
 BUILD_DIR    := build
+
+ifeq ($(HOST_ARCH),aarch64)
+WORKER_RUNNER := $(SYSROOT)/system/bin/linker64
+else
+WORKER_RUNNER := $(QEMU_AARCH64) -E LD_LIBRARY_PATH=/system/lib64 -L $(SYSROOT)
+endif
 
 WORKER_BIN   := $(BUILD_DIR)/lhdc-codec-worker
 BRIDGE_LIB_A := $(BUILD_DIR)/liblhdc_bridge.a
@@ -45,7 +52,11 @@ $(TEST_BIN): tests/test_bridge.c $(BRIDGE_LIB_A) | $(BUILD_DIR)
 	$(HOST_CC) -O2 -Wall -Wextra -I$(CORE_INC) -Iclient tests/test_bridge.c $(BRIDGE_LIB_A) -lm -o $@
 
 test: all
+ifeq ($(HOST_ARCH),aarch64)
+	LD_LIBRARY_PATH=$(SYSROOT)/system/lib64 $(SYSROOT)/system/bin/linker64 $(WORKER_BIN) --self-test
+else
 	$(QEMU_AARCH64) -E LD_LIBRARY_PATH=/system/lib64 -L $(SYSROOT) $(WORKER_BIN) --self-test
+endif
 	LHDC_SYSROOT=$(SYSROOT) LHDC_WORKER_BIN=$(WORKER_BIN) $(TEST_BIN)
 
 clean:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-rm -rf "$HOME/.local/lib64/spa-0.2"
+rm -rf "$HOME/.local/lib/lhdc4pc" "$HOME/.local/lib64/spa-0.2"
 rm -f "$HOME/.config/systemd/user/lhdc-codec-daemon.service"
 rm -f "$HOME/.config/systemd/user/pipewire.service.d/lhdc-spa.conf"
 rm -f "$HOME/.config/systemd/user/wireplumber.service.d/lhdc-spa.conf"

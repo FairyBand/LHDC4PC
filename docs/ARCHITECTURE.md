@@ -2,47 +2,45 @@
 
 ## 1. Overview
 
-LHDC4PC enables proprietary Android ARM64 Bionic LHDC encoders (`liblhdcv5BT_enc.so`, `liblhdcv5.so`, `liblhdcBT_enc.so`, `liblhdc.so`) to run cleanly inside PC Bluetooth audio stacks without requiring root, kernel modules, or loading Bionic binaries directly into a glibc/Win32 process.
+LHDC4PC enables proprietary Android ARM64 LHDC encoders (`liblhdcv5BT_enc.so`, `liblhdcv5.so`, `liblhdcBT_enc.so`, `liblhdc.so`) to run natively inside PC Bluetooth audio stacks on **x86_64** and **ARM64** hosts without root, kernel modules, or runtime emulation.
 
 ```text
 +-----------------------------------------------------------------------+
 |  OS Bluetooth Audio Stack                                             |
-|  - Linux:   PipeWire + BlueZ5 SPA Plugin (platforms/linux-pipewire)   |
-|  - Windows: WASAPI / A2DP Driver Adapter  (platforms/windows)         |
+|  - Linux:   PipeWire (1.0–1.6+) BlueZ5 SPA (platforms/linux-pipewire) |
+|  - Windows: WASAPI / A2DP Driver Adapter   (platforms/windows)        |
 +-----------------------------------+-----------------------------------+
                                     |
                           core/include/lhdc_codec_api.h
                           core/include/lhdc_a2dp_defs.h
                                     |
-                          core/include/lhdc_ipc.h
-                     (Binary RPC over Stream Socket / Pipe)
-                                    |
-+-----------------------------------v-----------------------------------+
-|  Isolated ARM64 Bionic Worker Process (backends/android-bionic-qemu)  |
-|  - Host:   qemu-aarch64-static -L extracted/sysroot                   |
-|  - Guest:  lhdc-codec-worker -> Android linker64 + Bionic libc        |
-|  - Codecs: liblhdcv5BT_enc.so + liblhdcv5.so / liblhdcBT_enc.so       |
-+-----------------------------------------------------------------------+
+         +--------------------------+--------------------------+
+         | (Default: In-Process)                               | (Optional Legacy IPC)
+         v                                                     v
++---------------------------------------+   +---------------------------------------+
+| Route A: Native AOT Backend           |   | ARM64 Bionic Worker Daemon            |
+| (backends/native-aot)                 |   | (backends/android-bionic-qemu)        |
+| - tools/aot_recompiler lifts ARM64    |   | - x86_64: qemu-aarch64-static         |
+|   .so -> portable C11 (zero JIT/QEMU) |   | - aarch64: direct Android linker64    |
+| - Host libc/libm shims (AAPCS64)      |   | - Binary RPC over AF_UNIX stream      |
+| - 100% bit-exact (2200/2200 frames)   |   |   socket (core/include/lhdc_ipc.h)    |
++---------------------------------------+   +---------------------------------------+
 ```
 
-## 2. Why Process Isolation (IPC Bridge)?
+## 2. Route A: Native AOT Static Binary Recompiler (`tools/aot_recompiler/`)
 
-On Linux, PipeWire runs with `MemoryDenyWriteExecute=yes` and uses `x86_64` glibc, whereas Android's LHDC libraries target `aarch64` Bionic ABI. Running `lhdc-codec-worker` as a separate user-level daemon under `qemu-aarch64-static`:
-- Keeps PipeWire's sandbox intact.
-- Eliminates glibc/Bionic symbol and TLS conflicts.
-- Achieves low encode latency (measured **p50 = 123 µs** per 480-sample 96 kHz / 24-bit frame over Unix domain socket IPC).
+The pure-Python recompiler lifts the ARM64 ELF64 shared libraries into portable C11:
+1. **`elf64.py`**: Parses `PT_LOAD` segments, `.dynsym`, `.rela.dyn`/`.rela.plt` (skipping `APS2` packed relocs), `.plt` stubs, and `.eh_frame` FDE function boundaries (covering 100% of `.text`).
+2. **`aarch64_decode.py`**: Decodes A64 scalar, FP, and AdvSIMD (NEON) 32-bit instructions into structured IR.
+3. **`arm64_to_c.py`**: Emits self-contained C11 (`lhdcv5_aot.c`, `lhdcv3_aot.c`) operating on `lhdc_cpu_t` register state and static module memory images with relocation fixups (`*_aot_init()`).
+4. **`backends/native-aot/include/lhdc_aot_rt.h`**: Provides unaligned-safe memory accessors, ARMv8 condition/flag helpers, saturating FP-to-integer conversions, and AAPCS64 host `libc`/`libm` shims (`malloc`, `calloc`, `free`, `memcpy`, `memset`, `sin`, `cos`, `sincos`, etc.).
 
-## 3. Binary IPC Protocol (`core/include/lhdc_ipc.h`)
+This compiles cleanly on Linux (`gcc`/`clang`, `x86_64` & `aarch64`) and Windows (`MSVC`/`clang-cl`, `x64` & `ARM64`), respects PipeWire's `MemoryDenyWriteExecute=yes` sandbox, and cuts p50 encode latency by **1.8x–2.3x** compared to QEMU.
 
-Every RPC message starts with a 32-byte little-endian `lhdc_ipc_hdr_t` (`magic = 0x4C484443` `"LHDC"`) followed by `payload_len` bytes:
+## 3. Optional IPC Backend (`core/include/lhdc_ipc.h`)
 
-- `LHDC_CMD_PING` (1): version check (`LHDC_IPC_VERSION = 1`).
-- `LHDC_CMD_OPEN` (2): payload `lhdc_open_req_t`; returns `lhdc_open_resp_t` (`samples_per_frame`, `bytes_per_frame`, `bitrate_kbps`).
-- `LHDC_CMD_GET_BLOCK_SIZE` (3): returns `arg0 = samples_per_frame`, `arg1 = bytes_per_frame`.
-- `LHDC_CMD_ENCODE` (4): payload is raw PCM (`bytes_per_frame` bytes); returns encoded LHDC frames with `arg0 = written`, `arg1 = out_frames`, `arg2 = bitrate_bps`.
-- `LHDC_CMD_SET_BITRATE` (5): `arg0 = bitrate_inx` (`0..13`, `9 = AUTO`).
-- `LHDC_CMD_ADJUST_BITRATE` (6): `arg0 = queue_len` (for ABR).
-- `LHDC_CMD_CLOSE` (7): frees active encoder handle.
+For debugging or oracle comparison, `backends/android-bionic-qemu` provides an isolated worker (`lhdc-codec-worker`) using `qemu-aarch64-static` on `x86_64` or direct Android `linker64` execution on `aarch64`. Every RPC message starts with a 32-byte little-endian `lhdc_ipc_hdr_t` (`magic = 0x4C484443` `"LHDC"`) followed by `payload_len` bytes:
+- `LHDC_CMD_PING` (1), `LHDC_CMD_OPEN` (2), `LHDC_CMD_GET_BLOCK_SIZE` (3), `LHDC_CMD_ENCODE` (4), `LHDC_CMD_SET_BITRATE` (5), `LHDC_CMD_ADJUST_BITRATE` (6), `LHDC_CMD_CLOSE` (7).
 
 ## 4. Critical Encoding Contracts
 
@@ -52,8 +50,8 @@ Every RPC message starts with a 32-byte little-endian `lhdc_ipc_hdr_t` (`magic =
    - `frame_count_and_flags = frames << 2`
    - `seq_no = packet_seq++`
 
-## 5. Porting to New Platforms (Windows / macOS)
+## 5. Porting to New Platforms
 
-1. Implement `lhdc_transport_ops_t` (Named Pipe / `AF_UNIX` / TCP loopback / `AF_VSOCK` on Windows) and `lhdc_encoder_ops_t` using `core/include/lhdc_ipc.h`.
-2. Pack OS-native 24-bit/float32 PCM into packed 3-byte `S24LE` (helpers provided in `platforms/windows/include/lhdc_win_backend.h`).
-3. Reuse `core/include/lhdc_a2dp_defs.h` for A2DP Vendor IE negotiation (`0x0000053A` / `0x4C35` & `0x4C33`) and RTP media framing.
+1. Generate `lhdcv5_aot.c` and `lhdcv3_aot.c` from extracted `.so` libraries with `tools/aot_recompiler/arm64_to_c.py`, and compile `backends/native-aot/src/lhdc_native_backend.c`.
+2. Call `lhdc_native_aot_get_encoder_ops()` via `core/include/lhdc_codec_api.h`.
+3. Pack OS-native 24-bit/float32 PCM into packed 3-byte `S24LE` (helpers provided in `platforms/windows/include/lhdc_win_backend.h`) and reuse `core/include/lhdc_a2dp_defs.h` for A2DP Vendor IE negotiation (`0x0000053A` / `0x4C35` & `0x4C33`) and RTP media framing.

@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== Systemd User Services ==="
-for s in lhdc-codec-daemon pipewire wireplumber; do
+SPA_LHDC="$HOME/.local/lib/lhdc4pc/spa-0.2/bluez5/libspa-codec-bluez5-lhdc.so"
+BACKEND_MODE="unknown"
+if [ -f "$HOME/.config/systemd/user/lhdc-codec-daemon.service" ]; then
+    BACKEND_MODE="ipc-daemon"
+elif [ -f "$SPA_LHDC" ]; then
+    BACKEND_MODE="native-aot (in-process)"
+fi
+
+echo "=== LHDC4PC Backend & Services ==="
+printf "  %-20s %s\n" "backend" "$BACKEND_MODE"
+for s in pipewire wireplumber lhdc-codec-daemon; do
     printf "  %-20s %s\n" "$s" "$(systemctl --user is-active "$s" 2>/dev/null || echo inactive)"
 done
 

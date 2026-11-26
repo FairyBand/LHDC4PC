@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include "lhdc_win_backend.h"
 
+#ifdef LHDC_WIN_HAS_NATIVE_AOT
+#include "lhdc_native_backend.h"
+#endif
+
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -45,17 +49,16 @@ size_t lhdc_win_pack_float32_to_s24le(const float *src, uint8_t *dst, size_t sam
     return sample_count * 3U;
 }
 
-/* ==================== Windows Backend Stub ==================== */
-/*
- * TODO(windows):
- *   1. Implement lhdc_transport_ops_t using Windows Named Pipes
- *      (\\.\pipe\lhdc-codec), AF_UNIX, or WSL2/QEMU TCP loopback.
- *   2. Speak the binary RPC protocol defined in core/include/lhdc_ipc.h
- *      (LHDC_CMD_PING / OPEN / ENCODE / SET_BITRATE / ADJUST_BITRATE / CLOSE).
- *   3. Wire lhdc_win_get_encoder_ops() into a Windows A2DP Driver / APO /
- *      Alternative A2DP Driver codec plugin, packing 24-bit PCM with
- *      lhdc_win_pack_*_to_s24le() before calling encode().
- */
+#ifdef LHDC_WIN_HAS_NATIVE_AOT
+
+const lhdc_encoder_ops_t *lhdc_win_get_encoder_ops(void)
+{
+    return lhdc_native_aot_get_encoder_ops();
+}
+
+#else
+
+/* ==================== Windows IPC Stub ==================== */
 
 static void *win_stub_create(const char *endpoint)
 {
@@ -137,3 +140,5 @@ const lhdc_encoder_ops_t *lhdc_win_get_encoder_ops(void)
 {
     return &g_win_stub_ops;
 }
+
+#endif /* LHDC_WIN_HAS_NATIVE_AOT */
