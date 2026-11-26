@@ -1,0 +1,12 @@
+[Unit]
+Description=LHDC ARM64 Bionic Audio Codec Worker Daemon
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=@QEMU_AARCH64@ -E LD_LIBRARY_PATH=/system/lib64 -L @LHDC_SYSROOT@ @LHDC_WORKER_BIN@
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=default.target

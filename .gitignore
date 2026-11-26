@@ -1,0 +1,31 @@
+# Proprietary ROM extracts & assembled Bionic sysroot (user-supplied)
+extracted/
+
+# Downloaded upstream sources, build trees, and disassembly scratch
+work/
+
+# Build outputs
+**/build/
+build/
+*.so
+*.so.*
+*.a
+*.o
+*.obj
+*.dll
+*.lib
+*.exe
+*.img
+*.bin
+*.tar.gz
+*.tar.xz
+*.zip
+*.asm
+*.tmp
+
+# Python / OS / IDE artifacts
+__pycache__/
+*.pyc
+.DS_Store
+.vscode/
+.idea/
