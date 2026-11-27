@@ -3,9 +3,11 @@
 
 #include <unistd.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <time.h>
 #include <arpa/inet.h>
 
 #include <spa/utils/string.h>
@@ -24,10 +26,20 @@
 static inline const lhdc_encoder_ops_t *lhdc_get_ops(void) {
 	return lhdc_bionic_qemu_get_encoder_ops();
 }
-#else
+#elif defined(LHDC_BACKEND_NATIVE_AOT)
 #include "lhdc_native_backend.h"
 static inline const lhdc_encoder_ops_t *lhdc_get_ops(void) {
 	return lhdc_native_aot_get_encoder_ops();
+}
+#elif defined(LHDC_BACKEND_OPENSOURCE)
+#include "lhdc_opensource_backend.h"
+static inline const lhdc_encoder_ops_t *lhdc_get_ops(void) {
+	return lhdc_opensource_get_encoder_ops();
+}
+#else
+#include "lhdc_unified_backend.h"
+static inline const lhdc_encoder_ops_t *lhdc_get_ops(void) {
+	return lhdc_unified_get_encoder_ops();
 }
 #endif
 
@@ -69,7 +81,89 @@ struct impl {
 	uint32_t frame_count;
 	uint8_t seq_no;
 	bool enable_abr;
+
+	const char *profile_name;
+	uint32_t negotiated_features;
+	uint32_t current_bitrate_kbps;
+	uint64_t frames_encoded;
+	uint64_t total_encode_ns;
+	uint64_t last_telemetry_ms;
 };
+
+static uint64_t mono_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static uint64_t wall_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
+}
+
+static void write_telemetry(const struct impl *this, bool active)
+{
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	char tmp_path[512], dst_path[512];
+	FILE *fp;
+
+	if (!rt || !rt[0] || !this || !this->ops)
+		return;
+
+	snprintf(tmp_path, sizeof(tmp_path), "%s/lhdc4pc-telemetry.json.tmp", rt);
+	snprintf(dst_path, sizeof(dst_path), "%s/lhdc4pc-telemetry.json", rt);
+
+	fp = fopen(tmp_path, "w");
+	if (!fp)
+		return;
+
+	double avg_us = (this->frames_encoded > 0)
+		? ((double)this->total_encode_ns / (double)this->frames_encoded / 1000.0)
+		: 0.0;
+
+	fprintf(fp,
+		"{\n"
+		"  \"active\": %s,\n"
+		"  \"backend\": \"%s\",\n"
+		"  \"capabilities\": %u,\n"
+		"  \"codec\": \"%s\",\n"
+		"  \"profile\": \"%s\",\n"
+		"  \"sample_rate\": %u,\n"
+		"  \"bits_per_sample\": %u,\n"
+		"  \"bitrate_kbps\": %u,\n"
+		"  \"target_bitrate_inx\": %u,\n"
+		"  \"abr_enabled\": %s,\n"
+		"  \"mtu\": %u,\n"
+		"  \"features\": {\"ar\": %s, \"jas\": %s, \"meta\": %s, \"lossless\": %s},\n"
+		"  \"frames_encoded\": %llu,\n"
+		"  \"avg_encode_us\": %.2f,\n"
+		"  \"timestamp_ms\": %llu\n"
+		"}\n",
+		active ? "true" : "false",
+		this->ops->name ? this->ops->name : "unknown",
+		this->ops->capabilities,
+		this->is_v5 ? "LHDC V5" : "LHDC V3/V4",
+		this->profile_name ? this->profile_name : "unknown",
+		this->rate,
+		this->bits_per_sample,
+		this->current_bitrate_kbps,
+		this->bitrate_inx,
+		this->enable_abr ? "true" : "false",
+		this->mtu,
+		(this->negotiated_features & LHDC_FLAG_AR) ? "true" : "false",
+		(this->negotiated_features & LHDC_FLAG_JAS) ? "true" : "false",
+		(this->negotiated_features & LHDC_FLAG_META) ? "true" : "false",
+		(this->negotiated_features & LHDC_FLAG_LOSSLESS) ? "true" : "false",
+		(unsigned long long)this->frames_encoded,
+		avg_us,
+		(unsigned long long)wall_ms());
+
+	fclose(fp);
+	rename(tmp_path, dst_path);
+}
 
 static uint32_t codec_preferred_rate(enum spa_bluetooth_audio_codec id, uint32_t fallback)
 {
@@ -89,16 +183,31 @@ static uint32_t codec_preferred_rate(enum spa_bluetooth_audio_codec id, uint32_t
 static int v5_fill_caps(const struct media_codec *codec, uint32_t flags,
 		const struct spa_dict *settings, uint8_t caps[A2DP_MAX_CAPS_SIZE])
 {
-	static const a2dp_lhdcv5_t a2dp_lhdcv5 = {
+	uint32_t caps_mask = lhdc_get_ops()->capabilities;
+	uint8_t bit_fmt = LHDCV5_BIT_FMT_16 | LHDCV5_BIT_FMT_24;
+	uint8_t feats = 0x00;
+
+	if (caps_mask & LHDC_CAP_V5_S32)
+		bit_fmt |= LHDCV5_BIT_FMT_32;
+	if (caps_mask & LHDC_CAP_V5_AR)
+		feats |= LHDCV5_FEAT_AR;
+	if (caps_mask & LHDC_CAP_V5_JAS)
+		feats |= LHDCV5_FEAT_JAS;
+	if (caps_mask & LHDC_CAP_V5_META)
+		feats |= LHDCV5_FEAT_META;
+	if (caps_mask & LHDC_CAP_V5_LOSSLESS)
+		feats |= LHDCV5_FEAT_LOSSLESS;
+
+	a2dp_lhdcv5_t a2dp_lhdcv5 = {
 		.info.vendor_id = LHDC_VENDOR_ID,
 		.info.codec_id = LHDCV5_CODEC_ID,
 		.v5 = {
 			.frequency = LHDCV5_FREQ_44100 | LHDCV5_FREQ_48000 |
 				LHDCV5_FREQ_96000 | LHDCV5_FREQ_192000,
-			.bit_depth_and_bitrate = LHDCV5_BIT_FMT_16 | LHDCV5_BIT_FMT_24 |
+			.bit_depth_and_bitrate = bit_fmt |
 				LHDCV5_MAX_BR_1000 | LHDCV5_MIN_BR_64,
 			.version_and_frame_len = LHDCV5_VER_1 | LHDCV5_FRAME_LEN_5MS,
-			.features = 0x00,
+			.features = feats,
 			.new_features = 0x00,
 		},
 	};
@@ -151,13 +260,14 @@ static int v5_select_config(const struct media_codec *codec, uint32_t flags,
 		return -ENOTSUP;
 	conf.v5.frequency = v5_frequencies[i].config;
 
+	uint32_t caps_mask = lhdc_get_ops()->capabilities;
 	uint8_t bits = conf.v5.bit_depth_and_bitrate & 0x07;
 	uint8_t sel_bit = 0;
 	if (bits & LHDCV5_BIT_FMT_24)
 		sel_bit = LHDCV5_BIT_FMT_24;
 	else if (bits & LHDCV5_BIT_FMT_16)
 		sel_bit = LHDCV5_BIT_FMT_16;
-	else if (bits & LHDCV5_BIT_FMT_32)
+	else if ((bits & LHDCV5_BIT_FMT_32) && (caps_mask & LHDC_CAP_V5_S32))
 		sel_bit = LHDCV5_BIT_FMT_32;
 	else
 		return -ENOTSUP;
@@ -168,7 +278,18 @@ static int v5_select_config(const struct media_codec *codec, uint32_t flags,
 	if ((conf.v5.version_and_frame_len & 0x0f) == 0)
 		return -ENOTSUP;
 	conf.v5.version_and_frame_len = LHDCV5_VER_1 | LHDCV5_FRAME_LEN_5MS;
-	conf.v5.features = 0x00;
+
+	uint8_t allowed_feats = 0x00;
+	if (caps_mask & LHDC_CAP_V5_AR)
+		allowed_feats |= LHDCV5_FEAT_AR;
+	if (caps_mask & LHDC_CAP_V5_JAS)
+		allowed_feats |= LHDCV5_FEAT_JAS;
+	if (caps_mask & LHDC_CAP_V5_META)
+		allowed_feats |= LHDCV5_FEAT_META;
+	if ((caps_mask & LHDC_CAP_V5_LOSSLESS) && conf.v5.frequency == LHDCV5_FREQ_48000)
+		allowed_feats |= LHDCV5_FEAT_LOSSLESS;
+
+	conf.v5.features &= allowed_feats;
 	conf.v5.new_features = 0x00;
 
 	memcpy(config, &conf, sizeof(conf));
@@ -263,6 +384,9 @@ static int v5_enum_config(const struct media_codec *codec, uint32_t flags,
 static int v3_fill_caps(const struct media_codec *codec, uint32_t flags,
 		const struct spa_dict *settings, uint8_t caps[A2DP_MAX_CAPS_SIZE])
 {
+	if (!(lhdc_get_ops()->capabilities & LHDC_CAP_V3_V4))
+		return -ENOTSUP;
+
 	static const a2dp_lhdcv3_t a2dp_lhdcv3 = {
 		.info.vendor_id = LHDC_VENDOR_ID,
 		.info.codec_id = LHDCV3_CODEC_ID,
@@ -291,6 +415,9 @@ static int v3_select_config(const struct media_codec *codec, uint32_t flags,
 {
 	a2dp_lhdcv3_t conf;
 	int i;
+
+	if (!(lhdc_get_ops()->capabilities & LHDC_CAP_V3_V4))
+		return -ENOTSUP;
 
 	if (caps_size < sizeof(conf))
 		return -EINVAL;
@@ -530,10 +657,19 @@ static void *codec_init(const struct media_codec *codec, uint32_t flags,
 		goto error;
 	}
 
+	uint32_t feature_flags = 0;
 	if (this->is_v5 && config_len >= sizeof(a2dp_lhdcv5_t)) {
 		a2dp_lhdcv5_t *conf = config;
 		this->max_bitrate_inx = (uint32_t)lhdc_v5_max_br_bits_to_inx(conf->v5.bit_depth_and_bitrate);
 		this->min_bitrate_inx = (uint32_t)lhdc_v5_min_br_bits_to_inx(conf->v5.bit_depth_and_bitrate);
+		if (conf->v5.features & LHDCV5_FEAT_AR)
+			feature_flags |= LHDC_FLAG_AR;
+		if (conf->v5.features & LHDCV5_FEAT_JAS)
+			feature_flags |= LHDC_FLAG_JAS;
+		if (conf->v5.features & LHDCV5_FEAT_META)
+			feature_flags |= LHDC_FLAG_META;
+		if (conf->v5.features & LHDCV5_FEAT_LOSSLESS)
+			feature_flags |= LHDC_FLAG_LOSSLESS;
 	} else {
 		this->max_bitrate_inx = 8;
 		this->min_bitrate_inx = 0;
@@ -561,7 +697,7 @@ static void *codec_init(const struct media_codec *codec, uint32_t flags,
 		.min_bitrate_inx = this->min_bitrate_inx,
 		.mtu = (this->mtu > 32) ? (this->mtu - 16) : 656,
 		.interval_ms = 20,
-		.feature_flags = 0,
+		.feature_flags = feature_flags,
 	};
 	lhdc_encoder_info_t resp;
 	if (this->ops->open(this->enc_ctx, &req, &resp) != 0) {
@@ -582,7 +718,15 @@ static void *codec_init(const struct media_codec *codec, uint32_t flags,
 
 	this->samples_per_frame = resp.samples_per_frame;
 	this->bytes_per_frame = resp.bytes_per_frame;
-	spa_log_info(log_, "LHDC %s (%s) initialized: %u Hz, %u-bit, %u samples/frame (%u bytes), bitrate=%u bps, mtu=%u",
+	this->profile_name = codec->name;
+	this->negotiated_features = feature_flags;
+	this->current_bitrate_kbps = resp.bitrate_bps;
+	this->frames_encoded = 0;
+	this->total_encode_ns = 0;
+	this->last_telemetry_ms = mono_ns() / 1000000ULL;
+	write_telemetry(this, true);
+
+	spa_log_info(log_, "LHDC %s (%s) initialized: %u Hz, %u-bit, %u samples/frame (%u bytes), bitrate=%u kbps, mtu=%u",
 			this->is_v5 ? "V5" : "V3", this->ops->name,
 			this->rate, this->bits_per_sample,
 			this->samples_per_frame, this->bytes_per_frame,
@@ -601,6 +745,7 @@ error:
 static void codec_deinit(void *data)
 {
 	struct impl *this = data;
+	write_telemetry(this, false);
 	if (this->enc_ctx) {
 		this->ops->close(this->enc_ctx);
 		this->ops->destroy(this->enc_ctx);
@@ -612,11 +757,17 @@ static int codec_update_props(void *data, void *props)
 {
 	struct impl *this = data;
 	struct props *p = props;
+	uint32_t br = 0;
 	if (!p)
 		return 0;
 	this->bitrate_inx = (uint32_t)p->bitrate_inx;
 	this->enable_abr = (this->bitrate_inx == 9);
-	return this->ops->set_bitrate(this->enc_ctx, this->bitrate_inx, NULL) == 0 ? 0 : -EIO;
+	if (this->ops->set_bitrate(this->enc_ctx, this->bitrate_inx, &br) != 0)
+		return -EIO;
+	if (br > 0)
+		this->current_bitrate_kbps = br;
+	write_telemetry(this, true);
+	return 0;
 }
 
 static int codec_get_block_size(void *data)
@@ -628,10 +779,17 @@ static int codec_get_block_size(void *data)
 static int codec_abr_process(void *data, size_t unsent)
 {
 	struct impl *this = data;
+	uint32_t br = 0;
 	if (!this->enable_abr)
 		return 0;
 	int qlen = (int)(unsent / 1024);
-	return this->ops->adjust_bitrate(this->enc_ctx, qlen, NULL) == 0 ? 0 : -EIO;
+	if (this->ops->adjust_bitrate(this->enc_ctx, qlen, &br) != 0)
+		return -EIO;
+	if (br > 0 && br != this->current_bitrate_kbps) {
+		this->current_bitrate_kbps = br;
+		write_telemetry(this, true);
+	}
+	return 0;
 }
 
 static int codec_start_encode(void *data,
@@ -664,7 +822,7 @@ static int codec_encode(void *data,
 		size_t *dst_out, int *need_flush)
 {
 	struct impl *this = data;
-	uint32_t written = 0, frames = 0;
+	uint32_t written = 0, frames = 0, br = 0;
 	size_t hdr_sz = sizeof(struct rtp_header) + sizeof(lhdc_media_hdr_t);
 	size_t dst_cap = dst_size;
 
@@ -674,9 +832,22 @@ static int codec_encode(void *data,
 	if (src_size < this->bytes_per_frame)
 		return 0;
 
+	uint64_t t0 = mono_ns();
 	if (this->ops->encode(this->enc_ctx, src, this->bytes_per_frame,
-			dst, (uint32_t)dst_cap, &written, &frames, NULL) != 0)
+			dst, (uint32_t)dst_cap, &written, &frames, &br) != 0)
 		return -EIO;
+	uint64_t dt = mono_ns() - t0;
+
+	this->frames_encoded++;
+	this->total_encode_ns += dt;
+	if (br > 0)
+		this->current_bitrate_kbps = br;
+
+	uint64_t now_ms = mono_ns() / 1000000ULL;
+	if (now_ms - this->last_telemetry_ms >= 500ULL) {
+		this->last_telemetry_ms = now_ms;
+		write_telemetry(this, true);
+	}
 
 	*dst_out = written;
 	if (frames > 0) {

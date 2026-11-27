@@ -68,6 +68,11 @@ done
 
 install -m 755 "$PW_PORT_DIR/build/libspa-bluez5.so" "$SPA_DST/bluez5/libspa-bluez5.so"
 install -m 755 "$PW_PORT_DIR/build/libspa-codec-bluez5-lhdc.so" "$SPA_DST/bluez5/libspa-codec-bluez5-lhdc.so"
+if [ "$BACKEND" = "auto" ] && [ -f "$PW_PORT_DIR/build/liblhdc_native.so" ]; then
+    install -m 755 "$PW_PORT_DIR/build/liblhdc_native.so" "$HOME/.local/lib/lhdc4pc/liblhdc_native.so"
+elif [ "$BACKEND" = "opensource" ]; then
+    rm -f "$HOME/.local/lib/lhdc4pc/liblhdc_native.so"
+fi
 
 # Remove legacy ~/.local/lib64/spa-0.2 overlay if present
 if [ -d "$HOME/.local/lib64/spa-0.2" ]; then

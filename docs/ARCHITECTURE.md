@@ -2,29 +2,31 @@
 
 ## 1. Overview
 
-LHDC4PC enables proprietary Android ARM64 LHDC encoders (`liblhdcv5BT_enc.so`, `liblhdcv5.so`, `liblhdcBT_enc.so`, `liblhdc.so`) to run natively inside PC Bluetooth audio stacks on **x86_64** and **ARM64** hosts without root, kernel modules, or runtime emulation.
+LHDC4PC uses a **unified two-tier architecture** on **x86_64** and **ARM64** hosts without root, kernel modules, or runtime emulation:
+
+1. **Tier 1 (Default / Out of the Box)**: `backends/opensource-lhdcv5` embeds a pure C99 open-source LHDC V5 encoder (Apache-2.0, derived from AOSP 17 via `WillyBilly06/LHDC-V5-Encoder`) with zero firmware extraction required (`LHDC_CAP_V5_LOSSY | LHDC_CAP_ABR`).
+2. **Tier 2 (Automatic Runtime Upgrade)**: `core/src/lhdc_unified_backend.c` checks for `liblhdc_native.so` (`backends/native-aot`) via `dlopen` at startup. When Android OEM firmware libraries are extracted and compiled, it automatically upgrades the active `lhdc_encoder_ops_t` vtable to unlock **LHDC V3/V4**, **V5 32-bit PCM**, and **V5 AR / JAS / META** extensions (verified 16/16 cases / 3,200 frames 100% bit-exact on OnePlus 16 firmware).
 
 ```text
 +-----------------------------------------------------------------------+
 |  OS Bluetooth Audio Stack                                             |
 |  - Linux:   PipeWire (1.0–1.6+) BlueZ5 SPA (platforms/linux-pipewire) |
-|  - Windows: WASAPI / A2DP Driver Adapter   (platforms/windows)        |
+|  - Windows: WASAPI / CMake Backend (Kernel A2DP Driver: TODO)         |
 +-----------------------------------+-----------------------------------+
                                     |
                           core/include/lhdc_codec_api.h
-                          core/include/lhdc_a2dp_defs.h
+                          core/include/lhdc_unified_backend.h
                                     |
          +--------------------------+--------------------------+
-         | (Default: In-Process)                               | (Optional Legacy IPC)
-         v                                                     v
-+---------------------------------------+   +---------------------------------------+
-| Route A: Native AOT Backend           |   | ARM64 Bionic Worker Daemon            |
-| (backends/native-aot)                 |   | (backends/android-bionic-qemu)        |
-| - tools/aot_recompiler lifts ARM64    |   | - x86_64: qemu-aarch64-static         |
-|   .so -> portable C11 (zero JIT/QEMU) |   | - aarch64: direct Android linker64    |
-| - Host libc/libm shims (AAPCS64)      |   | - Binary RPC over AF_UNIX stream      |
-| - 100% bit-exact (2200/2200 frames)   |   |   socket (core/include/lhdc_ipc.h)    |
-+---------------------------------------+   +---------------------------------------+
+         | (Tier 1: Built-in)       | (Tier 2: dlopen Upgrade) | (Optional Legacy IPC)
+         v                          v                          v
++-------------------------+ +-------------------------+ +-------------------------+
+| Open-Source C99 V5      | | Native AOT Backend      | | ARM64 Bionic Worker     |
+| (backends/opensource-   | | (backends/native-aot)   | | (backends/android-      |
+|  lhdcv5)                | | - ARM64 .so -> C11      | |  bionic-qemu)           |
+| - 44.1-192k V5 Lossy    | | - V3/V4 + V5 S32/AR/    | | - x86_64: qemu-aarch64  |
+| - 100% pkt-exact w/OP16 | |   JAS/META (16/16 exact)| | - AF_UNIX binary RPC    |
++-------------------------+ +-------------------------+ +-------------------------+
 ```
 
 ## 2. Route A: Native AOT Static Binary Recompiler (`tools/aot_recompiler/`)

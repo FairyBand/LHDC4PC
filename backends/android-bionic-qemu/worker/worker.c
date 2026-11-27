@@ -69,7 +69,8 @@ typedef int (*fn_v5_get_bitrate)(void *handle, uint32_t *bitrate_kbps);
 typedef int (*fn_v5_set_max_bitrate)(void *handle, uint32_t bitrate_inx);
 typedef int (*fn_v5_set_min_bitrate)(void *handle, uint32_t bitrate_inx);
 typedef int (*fn_v5_adjust_bitrate)(void *handle, int queue_len);
-typedef int (*fn_v5_set_ext_func_state)(void *handle, uint32_t field, int enabled);
+typedef int (*fn_v5_set_ext_func_state)(void *handle, uint32_t field, int enabled,
+                                         const void *meta_buf, uint32_t meta_len);
 
 /* Function pointer types for liblhdcBT_enc.so */
 typedef void *(*fn_v3_get_handle)(int version);
@@ -426,10 +427,11 @@ static void handle_client(int cfd) {
                         if (cfg->max_bitrate_inx) g_v5.set_max_bitrate(handle, cfg->max_bitrate_inx);
                         if (cfg->min_bitrate_inx) g_v5.set_min_bitrate(handle, cfg->min_bitrate_inx);
                         if (g_v5.set_ext_func_state) {
-                            g_v5.set_ext_func_state(handle, 0, (cfg->feature_flags & LHDC_FLAG_AR) ? 1 : 0);
-                            g_v5.set_ext_func_state(handle, 1, (cfg->feature_flags & LHDC_FLAG_JAS) ? 1 : 0);
-                            g_v5.set_ext_func_state(handle, 2, (cfg->feature_flags & LHDC_FLAG_META) ? 1 : 0);
-                            g_v5.set_ext_func_state(handle, 3, (cfg->feature_flags & LHDC_FLAG_LOSSLESS) ? 1 : 0);
+                            static const uint8_t zero_meta[8] = {0};
+                            g_v5.set_ext_func_state(handle, 0, (cfg->feature_flags & LHDC_FLAG_AR) ? 1 : 0, NULL, 0);
+                            g_v5.set_ext_func_state(handle, 2, (cfg->feature_flags & LHDC_FLAG_JAS) ? 1 : 0, NULL, 0);
+                            if (cfg->feature_flags & LHDC_FLAG_META)
+                                g_v5.set_ext_func_state(handle, 3, 1, zero_meta, 8);
                         }
                         int blk = 0;
                         g_v5.get_block_size(handle, &blk);

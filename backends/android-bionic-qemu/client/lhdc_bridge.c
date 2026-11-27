@@ -242,6 +242,9 @@ static const lhdc_encoder_ops_t g_bionic_qemu_ops = {
     .set_bitrate    = ops_set_bitrate,
     .adjust_bitrate = ops_adjust_bitrate,
     .close          = ops_close,
+    .capabilities   = LHDC_CAP_V5_LOSSY | LHDC_CAP_V5_AR |
+                      LHDC_CAP_V5_JAS | LHDC_CAP_V5_META | LHDC_CAP_V5_S32 |
+                      LHDC_CAP_V3_V4 | LHDC_CAP_ABR,
 };
 
 const lhdc_encoder_ops_t *lhdc_bionic_qemu_get_encoder_ops(void) {

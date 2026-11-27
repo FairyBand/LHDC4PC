@@ -119,17 +119,22 @@ static int native_open(void *raw, const lhdc_encoder_config_t *cfg, lhdc_encoder
                     ctx->cpu.x[1] = cfg->min_bitrate_inx;
                     lhdcv5_aot_call(&ctx->cpu, "lhdcv5BT_set_min_bitrate");
                 }
-                static const struct { uint32_t flag; uint32_t field; } ext_map[] = {
-                    { LHDC_FLAG_AR,       0 },
-                    { LHDC_FLAG_JAS,      1 },
-                    { LHDC_FLAG_META,     2 },
-                    { LHDC_FLAG_LOSSLESS, 3 },
+                static const uint8_t zero_meta[8] = {0};
+                static const struct { uint32_t flag; uint32_t field; int is_meta; } ext_map[] = {
+                    { LHDC_FLAG_AR,   0, 0 },
+                    { LHDC_FLAG_JAS,  2, 0 },
+                    { LHDC_FLAG_META, 3, 1 },
                 };
                 for (size_t i = 0; i < sizeof(ext_map) / sizeof(ext_map[0]); i++) {
+                    uint32_t enabled = (cfg->feature_flags & ext_map[i].flag) ? 1U : 0U;
+                    if (ext_map[i].is_meta && !enabled)
+                        continue;
                     reset_call_frame(ctx);
                     ctx->cpu.x[0] = (uint64_t)(uintptr_t)ctx->handle;
                     ctx->cpu.x[1] = ext_map[i].field;
-                    ctx->cpu.x[2] = (cfg->feature_flags & ext_map[i].flag) ? 1U : 0U;
+                    ctx->cpu.x[2] = enabled;
+                    ctx->cpu.x[3] = ext_map[i].is_meta ? (uint64_t)(uintptr_t)zero_meta : 0ULL;
+                    ctx->cpu.x[4] = ext_map[i].is_meta ? 8ULL : 0ULL;
                     lhdcv5_aot_call(&ctx->cpu, "lhdcv5BT_set_ext_func_state");
                 }
                 int blk = 0;
@@ -287,7 +292,7 @@ static int native_set_bitrate(void *raw, uint32_t bitrate_inx, uint32_t *bitrate
             br = (uint32_t)ctx->cpu.x[0];
         }
     }
-    if (bitrate_bps_out)
+    if (bitrate_bps_out && rc == 0)
         *bitrate_bps_out = br;
     return rc;
 }
@@ -305,7 +310,7 @@ static int native_adjust_bitrate(void *raw, int queue_len, uint32_t *bitrate_bps
         ctx->cpu.x[1] = (uint64_t)(int64_t)queue_len;
         lhdcv5_aot_call(&ctx->cpu, "lhdcv5BT_adjust_bitrate");
         rc = (int)(int32_t)ctx->cpu.x[0];
-        if (bitrate_bps_out) {
+        if (bitrate_bps_out && rc == 0) {
             reset_call_frame(ctx);
             ctx->cpu.x[0] = (uint64_t)(uintptr_t)ctx->handle;
             ctx->cpu.x[1] = (uint64_t)(uintptr_t)&br;
@@ -317,14 +322,14 @@ static int native_adjust_bitrate(void *raw, int queue_len, uint32_t *bitrate_bps
         ctx->cpu.x[1] = (uint64_t)(int64_t)queue_len;
         lhdcv3_aot_call(&ctx->cpu, "lhdcBT_adjust_bitrate");
         rc = (int)(int32_t)ctx->cpu.x[0];
-        if (bitrate_bps_out) {
+        if (bitrate_bps_out && rc == 0) {
             reset_call_frame(ctx);
             ctx->cpu.x[0] = (uint64_t)(uintptr_t)ctx->handle;
             lhdcv3_aot_call(&ctx->cpu, "lhdcBT_get_bitrate");
             br = (uint32_t)ctx->cpu.x[0];
         }
     }
-    if (bitrate_bps_out)
+    if (bitrate_bps_out && rc == 0)
         *bitrate_bps_out = br;
     return rc;
 }
@@ -347,6 +352,9 @@ static const lhdc_encoder_ops_t g_native_aot_ops = {
     .set_bitrate    = native_set_bitrate,
     .adjust_bitrate = native_adjust_bitrate,
     .close          = native_close,
+    .capabilities   = LHDC_CAP_V5_LOSSY | LHDC_CAP_V5_AR |
+                      LHDC_CAP_V5_JAS | LHDC_CAP_V5_META | LHDC_CAP_V5_S32 |
+                      LHDC_CAP_V3_V4 | LHDC_CAP_ABR,
 };
 
 const lhdc_encoder_ops_t *lhdc_native_aot_get_encoder_ops(void) {

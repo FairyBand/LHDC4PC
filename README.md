@@ -2,98 +2,133 @@ English | [简体中文](README_CN.md)
 
 # LHDC4PC
 
-Bring **LHDC V5** and **LHDC V3/V4** high-resolution Bluetooth A2DP audio encoding from Android devices to PC — running **natively in-process on x86_64 and ARM64** with zero QEMU, zero Bionic sysroot at runtime, and zero IPC daemon.
+Bring **LHDC V5** and **LHDC V3/V4** high-resolution Bluetooth A2DP audio encoding to PC — with a **unified two-tier architecture** that works **out of the box with zero firmware extraction** via a pure C99 open-source LHDC V5 encoder, and **automatically upgrades to full OEM features** when Android firmware libraries are extracted and compiled via Native AOT.
 
-LHDC4PC includes a pure-Python static ARM64-to-C11 binary recompiler (`tools/aot_recompiler/`) that lifts proprietary Android ARM64 LHDC encoder libraries (`liblhdcv5.so`, `liblhdcv5BT_enc.so`, `liblhdc.so`, `liblhdcBT_enc.so`) into portable C11, compiled natively for **Linux x86_64**, **Linux AArch64**, **Windows x64**, and **Windows ARM64** — verified **100% bit-exact (2,200/2,200 frames)** against the ARM64 QEMU Bionic oracle.
+## Two-Tier Capability Architecture
 
-## Features
+| Tier | How It Activates | Supported Features |
+| --- | --- | --- |
+| **Tier 1: Built-in Open-Source C99 (Default)** | Zero setup, zero ROM extraction (`backends/opensource-lhdcv5/`) | **LHDC V5 (Lossy)**: `44.1 / 48 / 96 / 192 kHz`, `16-bit` & packed `24-bit S24LE`, up to `1000 kbps`, ABR (`auto`) |
+| **Tier 2: Native AOT Upgrade (Optional)** | Extract Android firmware & build `liblhdc_native.so` (auto-loaded at runtime via `dlopen`) | **Full Verified OEM Set**: unlocks **LHDC V3/V4**, **V5 32-bit PCM**, and **V5 AR / JAS / META** extensions alongside V5 Lossy |
 
-- **Native AOT Backend (Default)**: In-process C11 execution (`19.5–29.7 µs` p50 at 44.1/48 kHz, **1.8x–2.3x faster** than QEMU, zero daemon/IPC overhead)
-- **LHDC V5 (`0x4C35`) & LHDC V3/V4 (`0x4C33`)** A2DP Source encoding
-- **Selectable Sample Rates**: `44.1 kHz`, `48 kHz`, `96 kHz`, `192 kHz` (V5) and `44.1 kHz`, `48 kHz`, `96 kHz` (V3/V4)
-- **24-bit & 16-bit PCM Support**: Packed 3-byte `S24LE` (and `S16LE`) audio pipeline
-- **Bitrate Control & ABR**: `auto` (ABR), `1000 kbps`, `900 kbps`, `500 kbps`, `400 kbps`
-- **Cross-Distro & Multi-PipeWire Linux**: Version-agnostic PipeWire patcher (`1.0.x`–`1.6.x+`) with automatic multiarch `libdir` detection (Fedora, Debian/Ubuntu, Arch, openSUSE, both `x86_64` and `aarch64`)
-- **Expanded ROM Firmware Extraction**: Extract directly from OTA ZIP (`payload.bin`), fastboot `super.img` (raw or Android sparse), standalone `system.img`/`vendor.img`/`system_ext.img`/`product.img`/`odm.img` (EROFS/ext4/SquashFS), or already-extracted directories
-- **Windows x64 & Windows ARM64 Support**: CMake build with Native AOT codegen + WASAPI `S24_32LE` / `float32` -> packed `S24LE` helpers under `platforms/windows/`
+> **OnePlus 16 Firmware Note**: Full OEM verification was performed against **OnePlus 16** (`OP16Color17.201.zip`) firmware. Disassembly and oracle testing confirmed that OnePlus 16's `liblhdcv5BT_enc.so` hardcodes `is_lossless_enable=0` in `lhdcv5BT_init_encoder` and stubs `lhdcv5BT_set_lossless_raw_enable`, so Lossless is intentionally not advertised in the capability bitmask.
 
-## Bit-Exactness & Latency (Native AOT vs ARM64 QEMU Oracle)
+## Verification & Latency Benchmarks
 
-Measured across 11 codec/sample-rate/bit-depth/bitrate configurations (200 frames per case = **2,200/2,200 frames 100% bit-exact**):
+### 1. Open-Source C99 vs OnePlus 16 Native AOT & Decoder Loopback
 
-| Codec Profile | Frame Match | QEMU p50 | Native AOT p50 | Speedup |
+All 7 LHDC V5 lossy profiles match OnePlus 16 Native AOT **100% packet-for-packet**, decode cleanly through `LHDC-V5-Decoder` at **64.4–67.3 dB SNR**, and encode in **7.2–46.7 µs** (p50):
+
+| Codec Profile | Packet Match vs OP16 | Loopback SNR | Open-Source C99 p50 | Native AOT p50 |
 | --- | --- | --- | --- | --- |
-| `V5 44.1k/24b 1000k` | 200/200 BIT-EXACT | 64.9 µs | 29.7 µs | 2.2x |
-| `V5 48k/16b 500k` | 200/200 BIT-EXACT | 54.3 µs | 23.7 µs | 2.3x |
-| `V5 48k/24b 500k` | 200/200 BIT-EXACT | 49.4 µs | 21.3 µs | 2.3x |
-| `V5 48k/24b 1000k` | 200/200 BIT-EXACT | 60.8 µs | 26.1 µs | 2.3x |
-| `V5 48k/24b AUTO` | 200/200 BIT-EXACT | 45.6 µs | 19.5 µs | 2.3x |
-| `V5 96k/24b 1000k` | 200/200 BIT-EXACT | 125.9 µs | 63.8 µs | 2.0x |
-| `V5 192k/24b 1000k` | 200/200 BIT-EXACT | 206.6 µs | 113.1 µs | 1.8x |
-| `V3 44.1k/24b 500k` | 200/200 BIT-EXACT | 83.3 µs | 42.9 µs | 1.9x |
-| `V3 48k/16b 500k` | 200/200 BIT-EXACT | 82.7 µs | 40.5 µs | 2.0x |
-| `V3 48k/24b 500k` | 200/200 BIT-EXACT | 88.7 µs | 45.7 µs | 1.9x |
-| `V3 96k/24b 900k` | 200/200 BIT-EXACT | 89.6 µs | 42.9 µs | 2.1x |
+| `V5 44.1k/24b 1000k` | 200/200 EXACT | 64.4 dB | 19.2 µs | 36.4 µs |
+| `V5 48k/16b 500k` | 66/66 EXACT | 66.7 dB | 10.3 µs | 25.8 µs |
+| `V5 48k/24b 500k` | 66/66 EXACT | 67.0 dB | 7.8 µs | 21.2 µs |
+| `V5 48k/24b 1000k` | 200/200 EXACT | 67.0 dB | 9.7 µs | 26.1 µs |
+| `V5 48k/24b AUTO` | 50/50 EXACT | 66.9 dB | 7.2 µs | 19.6 µs |
+| `V5 96k/24b 1000k` | 200/200 EXACT | 67.3 dB | 25.9 µs | 63.3 µs |
+| `V5 192k/24b 1000k` | 200/200 EXACT | 67.2 dB | 46.7 µs | 112.3 µs |
+
+### 2. OnePlus 16 Native AOT Full-Feature Oracle (16 Cases / 3,200 Frames)
+
+Verified **100% bit-exact (3,200/3,200 frames)** against the ARM64 QEMU Bionic oracle across all 11 base cases plus **V4** (`48k/24b 500k`, 6.9x faster), **V5 AR**, **V5 JAS**, **V5 META**, and **V5 32-bit PCM**.
 
 ## Repository Structure
 
 ```text
 LHDC4PC/
-├── core/include/                  # Platform-neutral A2DP defs, IPC protocol & encoder APIs
+├── core/                          # Platform-neutral A2DP defs, codec API, capability bitmask & unified dlopen dispatcher
 ├── backends/
-│   ├── native-aot/                # Route A: Native C11 AOT runtime, backend & bit-exact oracle test
-│   └── android-bionic-qemu/       # Optional IPC worker (QEMU on x86_64, direct linker64 on aarch64)
+│   ├── opensource-lhdcv5/         # Tier 1: Pure C99 AOSP-derived LHDC V5 encoder (zero malloc, zero ROM needed)
+│   ├── native-aot/                # Tier 2: ARM64-to-C11 static AOT backend & 16-case bit-exact oracle test
+│   └── android-bionic-qemu/       # Optional IPC oracle worker (QEMU on x86_64, direct linker64 on aarch64)
 ├── platforms/
-│   ├── linux-pipewire/            # Version-agnostic PipeWire (1.0–1.6+) BlueZ5 SPA plugin & scripts
-│   └── windows/                   # Windows x64 & ARM64 CMake Native AOT backend & WASAPI packers
+│   ├── linux-pipewire/            # Version-agnostic PipeWire (1.0–1.6+) BlueZ5 SPA plugin & unified scripts
+│   └── windows/                   # Windows CMake backend & WASAPI packers (Kernel A2DP Driver: TODO)
 ├── tools/
 │   ├── aot_recompiler/            # Pure-Python ELF64 parser, AArch64 decoder & C11 emitter
-│   ├── extract_rom_lhdc.py/.sh    # Unified OTA ZIP / super.img / partition image / dir extractor
-│   ├── sparse_img.py              # Pure-Python Android sparse image reader
-│   ├── lp_extract.py              # Pure-Python Android dynamic partition (super.img) extractor
-│   ├── payload_extract.py         # Android OTA payload.bin extractor
-│   └── erofs_tool.py              # Pure-Python EROFS image extractor
-└── docs/                          # Architecture & porting documentation
+│   └── extract_rom_lhdc.py/.sh    # Unified OTA ZIP / super.img / partition image / dir extractor
+└── docs/                          # Architecture, ROM analysis & Windows kernel driver roadmap
+```
+
+## System Requirements (Linux Only)
+
+- **Supported Platforms**: **Linux** (`x86_64` and `aarch64`) only for Release `1.0` (**Windows signed kernel-mode A2DP driver is currently TODO**).
+- **Audio Stack**: PipeWire `1.0.x`–`1.6.x+`, BlueZ 5, WirePlumber, `systemd --user`.
+- **Build Toolchain**: `gcc`, `make`, `meson`, `ninja`, `pkg-config`, `curl` (or `wget`), `python3 >= 3.10`, and development headers (`pipewire`, `bluez`, `glib2`, `dbus`).
+- **COUI 17 GUI Manager (`lhdc-manager`)**:
+  - `Python >= 3.10` (standard library only, zero `pip` packages)
+  - `PyGObject` (`python3-gobject` / `python3-gi`)
+  - `GTK4 >= 4.10` and `Libadwaita >= 1.5`
+  - PipeWire / PulseAudio CLI tools (`pactl`, `pw-cli`, `pw-dump`)
+  - Verified on / compatible with: **Fedora 40+**, **Ubuntu 24.04+**, **Debian 13+**, **Arch Linux**, **openSUSE Tumbleweed**.
+- **Optional Legacy IPC / Oracle Verification**: `aarch64-linux-gnu-gcc` and `qemu-user-static-aarch64` (on `x86_64`).
+
+Quick dependency install:
+```bash
+# Fedora
+sudo dnf install gcc make meson ninja-build pkgconf-pkg-config curl python3 python3-gobject gtk4 libadwaita pipewire-devel bluez-libs-devel glib2-devel dbus-devel pulseaudio-utils
+
+# Ubuntu / Debian (24.04+ / 13+)
+sudo apt install gcc make meson ninja-build pkg-config curl python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 libpipewire-0.3-dev libbluetooth-dev libglib2.0-dev libdbus-1-dev pulseaudio-utils
+
+# Arch Linux
+sudo pacman -S gcc make meson ninja pkgconf curl python python-gobject gtk4 libadwaita pipewire bluez-libs glib2 dbus libpulse
 ```
 
 ## Quick Start (Linux / PipeWire)
 
-1. **Extract LHDC `.so` libraries from your Android firmware** (OTA ZIP, `super.img`, `system.img`/`vendor.img`, or extracted directory):
-   ```bash
-   ./tools/extract_rom_lhdc.sh /path/to/android_ota_or_super.img
-   ```
-2. **Build the Native AOT encoder library** (and optionally run the 11-case bit-exactness oracle test if `qemu-aarch64-static` + Bionic sysroot are present):
-   ```bash
-   make -C backends/native-aot all
-   # Optional oracle check against ARM64 QEMU:
-   # make -C backends/native-aot test
-   ```
-3. **Build & install the PipeWire SPA overlay** (auto-detects your PipeWire version and distro multiarch SPA directory):
-   ```bash
-   ./platforms/linux-pipewire/scripts/build-pipewire-spa.sh --backend native
-   ./platforms/linux-pipewire/scripts/install-user.sh
-   systemctl --user daemon-reload
-   systemctl --user restart pipewire.service wireplumber.service
-   ```
-   *(Optional legacy IPC mode: pass `--backend ipc` to `build-pipewire-spa.sh`, then `systemctl --user enable --now lhdc-codec-daemon.service`.)*
-4. **Check active codec & sample rate**:
-   ```bash
-   ./platforms/linux-pipewire/scripts/lhdc-status.sh
-   ```
+### Option A: Zero-Firmware Open-Source Build (GUI or CLI)
+You can launch the **COUI 17 GUI Manager** directly and complete one-click installation, firmware loading, and service setup inside the **Install & Services** tab:
+```bash
+./platforms/linux-pipewire/scripts/lhdc-manager
+```
+Or via CLI:
+```bash
+# 1. Build unified SPA plugin (uses built-in C99 LHDC V5 if no ROM libs are present)
+./platforms/linux-pipewire/scripts/build-pipewire-spa.sh --backend auto
+./platforms/linux-pipewire/scripts/install-user.sh
+systemctl --user daemon-reload
+systemctl --user restart pipewire.service wireplumber.service
+```
+
+### Option B: Unlock Full OEM Features (Optional, Tested with OnePlus 16 Firmware)
+```bash
+# 1. Extract LHDC .so libraries from your Android firmware
+./tools/extract_rom_lhdc.sh /path/to/OP16Color17.201.zip
+
+# 2. Rebuild in auto mode (automatically compiles liblhdc_native.so alongside C99)
+./platforms/linux-pipewire/scripts/build-pipewire-spa.sh --backend auto
+./platforms/linux-pipewire/scripts/install-user.sh
+systemctl --user restart pipewire.service wireplumber.service
+```
+
+Check active tier, codec, and sample rate (CLI or GUI):
+```bash
+# CLI status & live telemetry
+./platforms/linux-pipewire/scripts/lhdc-status.sh
+
+# Launch COUI 17 GTK4 GUI Manager (touch + mouse friendly)
+./platforms/linux-pipewire/scripts/lhdc-manager
+```
+
+The GUI Manager handles one-click PipeWire plugin install/uninstall, vendor firmware extraction & AOT compilation, backend tier switching (`auto` / `opensource`), live bitrate & ABR control, sample-rate profile switching (synced with GNOME/KDE Bluetooth settings), and real-time telemetry.
 
 See [platforms/linux-pipewire/README.md](platforms/linux-pipewire/README.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
 
-## Windows (x64 & ARM64)
+## Windows (TODO: Signed Kernel-Mode A2DP Driver)
 
-The Windows backend lives under [platforms/windows/](platforms/windows/) and builds the Native AOT encoder library directly via CMake (`-DLHDC_LIBS_DIR=<path_to_extracted_libs>`) for both **Windows x64** and **Windows ARM64**, sharing `core/include/lhdc_codec_api.h` and WASAPI `S24_32LE`/`float32` -> packed `S24LE` helpers. See [platforms/windows/README.md](platforms/windows/README.md).
+- **Current Status**: [platforms/windows/](platforms/windows/) provides the CMake Native AOT static library and WASAPI `S24_32LE`/`float32` -> packed `S24LE` packing helpers.
+- **TODO (Planned for Future)**: Implement a **signed Windows KMDF Bluetooth A2DP Profile Driver** (replacing `BthA2dp.sys` over `BthPort.sys` + ACX/WaveRT audio endpoint + in-kernel C99 LHDC V5 encoder), avoiding WinUSB adapter takeover and VB-CABLE workarounds. See [docs/02_opensource_and_win_kernel_driver_plan.md](docs/02_opensource_and_win_kernel_driver_plan.md).
 
 ## Hardware Verification
 
-Verified on Fedora 45 (`x86_64`, PipeWire `1.6.11`, BlueZ `5.88`, WirePlumber `0.5.19`) with **EDIFIER W830NB** (LHDC V5) playing clean 24-bit audio across selectable sample-rate profiles.
+- **OEM Firmware**: Verified with **OnePlus 16** (`OP16Color17.201.zip`) firmware.
+- **Bluetooth Headset**: Verified on Fedora (`x86_64`, PipeWire `1.6.11` / `1.6.12`, BlueZ `5.88`, WirePlumber `0.5.19`) with **EDIFIER W830NB** (LHDC V5) playing clean 24-bit audio across selectable sample-rate profiles.
 
-## Legal Disclaimer
+## Legal Disclaimer & Attribution
 
-This repository contains **no proprietary Android or Savitech binaries**. You must extract the encoder `.so` files from your own legally obtained device firmware using `tools/extract_rom_lhdc.sh`.
+This repository contains **no proprietary Android or Savitech binaries**. The built-in open-source C99 LHDC V5 encoder under `backends/opensource-lhdcv5/third_party/lhdcv5_enc/` is Apache-2.0 licensed (derived from AOSP via `WillyBilly06/LHDC-V5-Encoder`). To unlock Tier 2 OEM features, extract `.so` files from your own legally obtained device firmware using `tools/extract_rom_lhdc.sh`.
 
 ## License
 

@@ -2,6 +2,9 @@
 
 This directory provides the C/CMake backend for **LHDC4PC** on **Windows x64** and **Windows ARM64**.
 
+> **TODO (Planned for Future — Not Implemented Yet)**:
+> Full standalone Windows Bluetooth playback requires a **signed Windows KMDF Bluetooth A2DP Profile Driver** (replacing inbox `BthA2dp.sys` above `BthPort.sys` + ACX/WaveRT audio endpoint + in-kernel pure C99 LHDC V5 encoder) so high-res LHDC works natively without WinUSB adapter takeover or VB-CABLE. Kernel driver work is deferred while Linux is the active focus; see [docs/02_opensource_and_win_kernel_driver_plan.md](../../docs/02_opensource_and_win_kernel_driver_plan.md) for the planned architecture.
+
 ## 1. Native AOT In-Process Encoding (x64 & ARM64)
 
 Using the static binary recompiler (`tools/aot_recompiler/arm64_to_c.py`), CMake automatically lifts the extracted Android ARM64 LHDC libraries into portable C11 and compiles them directly into `lhdc_win_backend` — **zero WSL2, zero QEMU, zero IPC daemon**.
@@ -37,4 +40,4 @@ Both `liblhdcv5.so` and `liblhdc.so` expect **packed 3-byte little-endian `S24LE
 
 ## 3. Shared A2DP & Media Framing
 
-Reuse `core/include/lhdc_a2dp_defs.h` for Savitech Vendor ID (`0x0000053A`), Codec IDs (`0x4C35` V5 / `0x4C33` V3/V4), A2DP capability negotiation, and `lhdc_media_hdr_set()` (2-byte header after RTP) when wiring `lhdc_win_get_encoder_ops()` into a Windows Bluetooth A2DP Source driver / APO / Alternative A2DP codec plugin.
+Reuse `core/include/lhdc_a2dp_defs.h` for Savitech Vendor ID (`0x0000053A`), Codec IDs (`0x4C35` V5 / `0x4C33` V3/V4), A2DP capability negotiation, and `lhdc_media_hdr_set()` (2-byte header after RTP) when wiring `lhdc_win_get_encoder_ops()` into the future Windows KMDF A2DP driver.

@@ -17,19 +17,25 @@ CODECS = [
 def patch_meson_options(pw_root: Path) -> None:
     p = pw_root / "meson_options.txt"
     txt = p.read_text(encoding="utf-8")
-    if "option('lhdc-root'" in txt:
-        return
-    txt += (
-        "\noption('lhdc-root',\n"
+    new_opts = (
+        "option('lhdc-root',\n"
         "       description: 'Path to LHDC4PC repository root',\n"
         "       type: 'string',\n"
         "       value: '')\n"
         "option('lhdc-backend',\n"
-        "       description: 'LHDC4PC encoder backend (native or ipc)',\n"
+        "       description: 'LHDC4PC encoder backend (auto, opensource, native, or ipc)',\n"
         "       type: 'combo',\n"
-        "       choices: ['native', 'ipc'],\n"
-        "       value: 'native')\n"
+        "       choices: ['auto', 'opensource', 'native', 'ipc'],\n"
+        "       value: 'auto')\n"
     )
+    if "option('lhdc-root'" in txt:
+        if "'auto', 'opensource', 'native', 'ipc'" in txt:
+            return
+        idx = txt.find("option('lhdc-root'")
+        txt = txt[:idx].rstrip() + "\n" + new_opts
+        p.write_text(txt, encoding="utf-8")
+        return
+    txt = txt.rstrip() + "\n\n" + new_opts
     p.write_text(txt, encoding="utf-8")
 
 
@@ -96,12 +102,6 @@ def patch_codec_loader(pw_root: Path) -> None:
 def patch_meson_build(pw_root: Path) -> None:
     p = pw_root / "spa/plugins/bluez5/meson.build"
     txt = p.read_text(encoding="utf-8")
-    if "bluez_codec_lhdc" in txt:
-        return
-    marker = "bluez_codec_hfp_cvsd = shared_library("
-    idx = txt.find(marker)
-    if idx < 0:
-        raise RuntimeError(f"Could not locate bluez_codec_hfp_cvsd in {p}")
     block = (
         "lhdc_root = get_option('lhdc-root')\n"
         "lhdc_backend = get_option('lhdc-backend')\n"
@@ -114,7 +114,7 @@ def patch_meson_build(pw_root: Path) -> None:
         "    ]\n"
         "    lhdc_link_args = [ lhdc_root / 'backends/android-bionic-qemu/build/liblhdc_bridge.a' ]\n"
         "    lhdc_deps = [ spa_dep, bluez_dep ]\n"
-        "  else\n"
+        "  elif lhdc_backend == 'native'\n"
         "    lhdc_c_args = codec_args + [\n"
         "      '-DLHDC_BACKEND_NATIVE_AOT',\n"
         "      '-I' + lhdc_root / 'core/include',\n"
@@ -122,6 +122,23 @@ def patch_meson_build(pw_root: Path) -> None:
         "    ]\n"
         "    lhdc_link_args = [ lhdc_root / 'backends/native-aot/build/liblhdc_native.a' ]\n"
         "    lhdc_deps = [ spa_dep, bluez_dep, mathlib ]\n"
+        "  elif lhdc_backend == 'opensource'\n"
+        "    lhdc_c_args = codec_args + [\n"
+        "      '-DLHDC_BACKEND_OPENSOURCE',\n"
+        "      '-I' + lhdc_root / 'core/include',\n"
+        "      '-I' + lhdc_root / 'backends/opensource-lhdcv5/include',\n"
+        "    ]\n"
+        "    lhdc_link_args = [ lhdc_root / 'backends/opensource-lhdcv5/build/liblhdc_opensource.a' ]\n"
+        "    lhdc_deps = [ spa_dep, bluez_dep, mathlib ]\n"
+        "  else\n"
+        "    lhdc_c_args = codec_args + [\n"
+        "      '-DLHDC_BACKEND_UNIFIED',\n"
+        "      '-I' + lhdc_root / 'core/include',\n"
+        "      '-I' + lhdc_root / 'backends/opensource-lhdcv5/include',\n"
+        "    ]\n"
+        "    lhdc_link_args = [ lhdc_root / 'backends/opensource-lhdcv5/build/liblhdc_unified.a' ]\n"
+        "    dl_dep = cc.find_library('dl', required: false)\n"
+        "    lhdc_deps = [ spa_dep, bluez_dep, mathlib, dl_dep ]\n"
         "  endif\n"
         "  bluez_codec_lhdc = shared_library('spa-codec-bluez5-lhdc',\n"
         "    [ 'a2dp-codec-lhdc.c', 'media-codecs.c' ],\n"
@@ -133,6 +150,19 @@ def patch_meson_build(pw_root: Path) -> None:
         "    install_dir : spa_plugindir / 'bluez5')\n"
         "endif\n\n"
     )
+    marker = "bluez_codec_hfp_cvsd = shared_library("
+    if "bluez_codec_lhdc" in txt:
+        if "LHDC_BACKEND_UNIFIED" in txt:
+            return
+        start = txt.find("lhdc_root = get_option('lhdc-root')")
+        end = txt.find(marker)
+        if start < 0 or end < 0:
+            raise RuntimeError(f"Could not upgrade existing lhdc block in {p}")
+        p.write_text(txt[:start] + block + txt[end:], encoding="utf-8")
+        return
+    idx = txt.find(marker)
+    if idx < 0:
+        raise RuntimeError(f"Could not locate bluez_codec_hfp_cvsd in {p}")
     p.write_text(txt[:idx] + block + txt[idx:], encoding="utf-8")
 
 

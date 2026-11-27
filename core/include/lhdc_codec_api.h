@@ -42,10 +42,18 @@ typedef struct lhdc_encoder_info {
     uint32_t bitrate_bps;
 } lhdc_encoder_info_t;
 
+#define LHDC_CAP_V5_LOSSY     (1U << 0) /* V5 44.1/48/96/192k, 16/24-bit, <=1000kbps */
+#define LHDC_CAP_V5_LOSSLESS  (1U << 1) /* V5 Lossless mode (OEM) */
+#define LHDC_CAP_V5_AR        (1U << 2) /* V5 AR spatial audio (OEM) */
+#define LHDC_CAP_V5_JAS       (1U << 3) /* V5 JAS metadata (OEM) */
+#define LHDC_CAP_V5_META      (1U << 4) /* V5 META extension (OEM) */
+#define LHDC_CAP_V5_S32       (1U << 5) /* V5 32-bit PCM input (OEM) */
+#define LHDC_CAP_V3_V4        (1U << 6) /* LHDC V3/V4/LLAC (OEM) */
+#define LHDC_CAP_ABR          (1U << 7) /* Adaptive Bitrate */
+
 /**
  * Platform-neutral LHDC encoder backend operations table.
- * Implemented by backends/android-bionic-qemu on Linux and by future
- * Windows / macOS backends.
+ * Implemented by opensource-lhdcv5, native-aot, and android-bionic-qemu.
  */
 typedef struct lhdc_encoder_ops {
     const char *name;
@@ -61,6 +69,7 @@ typedef struct lhdc_encoder_ops {
     int (*set_bitrate)(void *ctx, uint32_t bitrate_inx, uint32_t *bitrate_bps_out);
     int (*adjust_bitrate)(void *ctx, int queue_len, uint32_t *bitrate_bps_out);
     int (*close)(void *ctx);
+    uint32_t capabilities;
 } lhdc_encoder_ops_t;
 
 /**

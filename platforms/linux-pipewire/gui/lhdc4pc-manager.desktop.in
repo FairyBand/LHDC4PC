@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=LHDC4PC Manager
+Name[zh_CN]=LHDC4PC 蓝牙音频管理
+Comment=Manage LHDC V5/V3 Bluetooth audio codecs, firmware, and PipeWire settings
+Comment[zh_CN]=管理 LHDC V5/V3 蓝牙高清编码、固件加载与 PipeWire 服务
+Exec=@EXEC_PATH@
+Icon=@ICON_NAME@
+Terminal=false
+Categories=AudioVideo;Audio;Settings;
+Keywords=LHDC;Bluetooth;PipeWire;Audio;Codec;
+StartupNotify=true

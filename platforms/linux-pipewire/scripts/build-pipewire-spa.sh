@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PW_PORT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$PW_PORT_DIR/../.." && pwd)"
 
-BACKEND="native"
+BACKEND="auto"
 PW_VER="${PW_VER:-}"
 
 while [ $# -gt 0 ]; do
@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
             shift 2
             ;;
         -h|--help)
-            echo "Usage: $0 [--backend native|ipc] [--pw-ver X.Y.Z]"
+            echo "Usage: $0 [--backend auto|opensource|native|ipc] [--pw-ver X.Y.Z]"
             exit 0
             ;;
         *)
@@ -29,8 +29,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-if [ "$BACKEND" != "native" ] && [ "$BACKEND" != "ipc" ]; then
-    echo "ERROR: --backend must be 'native' or 'ipc'" >&2
+if [ "$BACKEND" != "auto" ] && [ "$BACKEND" != "opensource" ] && [ "$BACKEND" != "native" ] && [ "$BACKEND" != "ipc" ]; then
+    echo "ERROR: --backend must be 'auto', 'opensource', 'native', or 'ipc'" >&2
     exit 1
 fi
 
@@ -48,8 +48,20 @@ WORK_DIR="$REPO_ROOT/work"
 PW_SRC="$WORK_DIR/pipewire-$PW_VER"
 PW_TAR="$WORK_DIR/pipewire-$PW_VER.tar.gz"
 
-# 1. Build selected encoder backend static library
-if [ "$BACKEND" = "native" ]; then
+# 1. Build selected encoder backend static/shared libraries
+HAS_NATIVE_SO=0
+if [ "$BACKEND" = "auto" ]; then
+    make -C "$REPO_ROOT/backends/opensource-lhdcv5" all
+    if [ -f "$REPO_ROOT/extracted/libs/liblhdcv5.so" ] || [ -f "$REPO_ROOT/extracted/sysroot/system/lib64/liblhdcv5.so" ]; then
+        echo "[build-pipewire-spa] Extracted OEM libs found; building Native AOT upgrade module..."
+        make -C "$REPO_ROOT/backends/native-aot" all
+        HAS_NATIVE_SO=1
+    else
+        echo "[build-pipewire-spa] No extracted OEM libs found; using pure open-source C99 LHDC V5."
+    fi
+elif [ "$BACKEND" = "opensource" ]; then
+    make -C "$REPO_ROOT/backends/opensource-lhdcv5" all
+elif [ "$BACKEND" = "native" ]; then
     make -C "$REPO_ROOT/backends/native-aot" all
 else
     make -C "$REPO_ROOT/backends/android-bionic-qemu" worker client
@@ -119,6 +131,11 @@ ninja -C "$PW_SRC/build" \
 mkdir -p "$PW_PORT_DIR/build"
 install -m 755 "$PW_SRC/build/spa/plugins/bluez5/libspa-bluez5.so" "$PW_PORT_DIR/build/libspa-bluez5.so"
 install -m 755 "$PW_SRC/build/spa/plugins/bluez5/libspa-codec-bluez5-lhdc.so" "$PW_PORT_DIR/build/libspa-codec-bluez5-lhdc.so"
+if [ "$HAS_NATIVE_SO" = "1" ]; then
+    install -m 755 "$REPO_ROOT/backends/native-aot/build/liblhdc_native.so" "$PW_PORT_DIR/build/liblhdc_native.so"
+else
+    rm -f "$PW_PORT_DIR/build/liblhdc_native.so"
+fi
 printf "%s\n" "$BACKEND" > "$PW_PORT_DIR/build/.backend"
 
 echo "Built PipeWire SPA plugins ($BACKEND) in $PW_PORT_DIR/build/"

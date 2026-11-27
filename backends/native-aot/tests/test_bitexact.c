@@ -47,7 +47,7 @@ static void fill_sine_pcm(uint8_t *buf, uint32_t samples_per_ch, uint32_t sr, ui
             int16_t *p = (int16_t *)(buf + i * 4);
             p[0] = s;
             p[1] = s;
-        } else {
+        } else if (bps == 24) {
             int32_t s = (int32_t)(v * 8388607.0);
             uint8_t *p = buf + i * 6;
             p[0] = (uint8_t)(s & 0xff);
@@ -56,6 +56,11 @@ static void fill_sine_pcm(uint8_t *buf, uint32_t samples_per_ch, uint32_t sr, ui
             p[3] = p[0];
             p[4] = p[1];
             p[5] = p[2];
+        } else {
+            int32_t s = (int32_t)(v * 8388607.0) << 8;
+            int32_t *p = (int32_t *)(buf + i * 8);
+            p[0] = s;
+            p[1] = s;
         }
     }
 }
@@ -128,10 +133,20 @@ static void run_case(
 
     /* Test set_bitrate + adjust_bitrate */
     uint32_t qbr = 0, nbr = 0;
-    assert(qemu_ops->set_bitrate(qctx, 6, &qbr) == nat_ops->set_bitrate(nctx, 6, &nbr));
-    assert(qbr == nbr);
-    assert(qemu_ops->adjust_bitrate(qctx, 4, &qbr) == nat_ops->adjust_bitrate(nctx, 4, &nbr));
-    assert(qbr == nbr);
+    int qsr = qemu_ops->set_bitrate(qctx, 6, &qbr);
+    int nsr = nat_ops->set_bitrate(nctx, 6, &nbr);
+    if (qsr != nsr || (qsr == 0 && qbr != nbr)) {
+        fprintf(stderr, "FAIL set_bitrate %s: rc=(%d,%d) br=(%u,%u)\n", label, qsr, nsr, qbr, nbr);
+        if (!g_test_all) exit(1);
+        g_failures++;
+    }
+    int qar = qemu_ops->adjust_bitrate(qctx, 4, &qbr);
+    int nar = nat_ops->adjust_bitrate(nctx, 4, &nbr);
+    if (qar != nar || (qar == 0 && qbr != nbr)) {
+        fprintf(stderr, "FAIL adjust_bitrate %s: rc=(%d,%d) br=(%u,%u)\n", label, qar, nar, qbr, nbr);
+        if (!g_test_all) exit(1);
+        g_failures++;
+    }
 
     assert(qemu_ops->close(qctx) == 0);
     assert(nat_ops->close(nctx) == 0);
@@ -202,6 +217,11 @@ int main(void) {
         { "V3 48k/16b 500k",    { LHDC_CODEC_V3, 48000,  LHDC_PCM_S16LE,        6, 8, 0, 1021, 20, 0 } },
         { "V3 48k/24b 500k",    { LHDC_CODEC_V3, 48000,  LHDC_PCM_S24LE_PACKED, 6, 8, 0, 1021, 20, 0 } },
         { "V3 96k/24b 900k",    { LHDC_CODEC_V3, 96000,  LHDC_PCM_S24LE_PACKED, 7, 8, 0, 1021, 20, 0 } },
+        { "V4 48k/24b 500k",    { LHDC_CODEC_V4, 48000,  LHDC_PCM_S24LE_PACKED, 6, 8, 0, 1021, 20, 0 } },
+        { "V5 48k/24b AR",      { LHDC_CODEC_V5, 48000,  LHDC_PCM_S24LE_PACKED, 8, 8, 0, 1021, 20, LHDC_FLAG_AR } },
+        { "V5 48k/24b JAS",     { LHDC_CODEC_V5, 48000,  LHDC_PCM_S24LE_PACKED, 8, 8, 0, 1021, 20, LHDC_FLAG_JAS } },
+        { "V5 48k/24b META",    { LHDC_CODEC_V5, 48000,  LHDC_PCM_S24LE_PACKED, 8, 8, 0, 1021, 20, LHDC_FLAG_META } },
+        { "V5 48k/32b 1000k",   { LHDC_CODEC_V5, 48000,  LHDC_PCM_S32LE,        8, 8, 0, 1021, 20, 0 } },
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         run_case(qemu_ops, qctx, nat_ops, nctx, cases[i].name, &cases[i].cfg);
@@ -214,6 +234,8 @@ int main(void) {
         fprintf(stderr, "%d CASE(S) FAILED!\n", g_failures);
         return 1;
     }
-    printf("ALL 11 CASES (2200 FRAMES) 100%% BIT-EXACT!\n");
+    printf("ALL %zu CASES (%zu FRAMES) 100%% BIT-EXACT!\n",
+           sizeof(cases) / sizeof(cases[0]),
+           (sizeof(cases) / sizeof(cases[0])) * 200);
     return 0;
 }
